@@ -125,6 +125,8 @@ final class GalleryAdapters {
             }
 
             boolean hiddenBySafe = safeBrowse && item.nsfw && !revealedKeys.contains(item.uniqueKey());
+            h.retry.setVisibility(View.GONE);
+            h.retry.setOnClickListener(null);
             if (hiddenBySafe) {
                 h.image.setTag(null);
                 h.image.setImageDrawable(null);
@@ -136,7 +138,7 @@ final class GalleryAdapters {
                 });
             } else {
                 h.safeCover.setVisibility(View.GONE);
-                InspirationRepository.loadImage(context, h.image, item.thumbUrl, 520);
+                h.loadPreview(item);
             }
 
             boolean isFav = favKeys.contains(item.uniqueKey());
@@ -177,7 +179,7 @@ final class GalleryAdapters {
                 if (hiddenBySafe) {
                     revealedKeys.add(item.uniqueKey());
                     MotionKit.fadeOutAndHide(h.safeCover);
-                    InspirationRepository.loadImage(context, h.image, item.thumbUrl, 520);
+                    h.loadPreview(item);
                 } else {
                     listener.onItemClick(item);
                 }
@@ -192,6 +194,7 @@ final class GalleryAdapters {
         static final class ItemHolder extends RecyclerView.ViewHolder {
             final FrameLayout card;
             final ImageView image;
+            final TextView retry;
             final LinearLayout safeCover;
             final TextView topBadge;
             final FrameLayout favBtn;
@@ -202,6 +205,17 @@ final class GalleryAdapters {
             final LinearLayout galleryScrim;
             final TextView galleryTitle;
             final TextView gallerySub;
+
+            void loadPreview(InspirationRepository.Item item) {
+                retry.setVisibility(View.GONE);
+                if (!"plaza".equals(item.source)) {
+                    InspirationRepository.loadImage(image.getContext(), image, item.thumbUrl, 520);
+                    return;
+                }
+                retry.setOnClickListener(v -> loadPreview(item));
+                InspirationRepository.loadImage(image.getContext(), image, item.thumbUrl, 520,
+                        () -> retry.setVisibility(View.VISIBLE));
+            }
 
             ItemHolder(Context ctx) {
                 super(new FrameLayout(ctx));
@@ -219,6 +233,11 @@ final class GalleryAdapters {
                 image = new ImageView(ctx);
                 image.setScaleType(ImageView.ScaleType.CENTER_CROP);
                 card.addView(image, new FrameLayout.LayoutParams(-1, UiKit.dp(ctx, 180)));
+                retry = UiKit.text(ctx, "加载失败，点此重试", 12, UiKit.BLUE, true);
+                retry.setGravity(Gravity.CENTER);
+                retry.setMinHeight(UiKit.dp(ctx, 44));
+                retry.setVisibility(View.GONE);
+                card.addView(retry, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
 
                 // 安全浏览敏感内容遮罩层
                 safeCover = new LinearLayout(ctx);

@@ -12,6 +12,7 @@ import android.widget.ImageView;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.*;
+import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -144,13 +145,23 @@ final class InspirationRepository {
 
         static Item fromJson(JSONObject o) {
             if (o == null) return null;
+            String source = o.optString("source", "gallery");
+            String thumb = o.optString("thumbUrl", "");
+            String image = o.optString("imageUrl", "");
+            if ("plaza".equals(source)) {
+                // Older favorites may contain only the relative cover path.
+                thumb = plazaUrl(thumb);
+                image = plazaUrl(image);
+                if (thumb.isEmpty()) thumb = image;
+                if (image.isEmpty()) image = thumb;
+            }
             Item item = new Item(
-                    o.optString("source", "gallery"),
+                    source,
                     o.optString("id", ""),
                     o.optString("title", ""),
                     o.optString("prompt", ""),
-                    o.optString("thumbUrl", ""),
-                    o.optString("imageUrl", ""),
+                    thumb,
+                    image,
                     o.optString("refUrl", ""),
                     o.optString("major", ""),
                     o.optString("rawMajor", ""),
@@ -299,40 +310,68 @@ final class InspirationRepository {
             try (InputStream in = raw) {
                 ImageService.copy(in, out, JSON_LIMIT, "广场数据过大。");
             }
-            JSONObject root = new JSONObject(new String(out.toByteArray(), StandardCharsets.UTF_8));
-            JSONArray array = root.optJSONArray("items");
-            List<Item> items = new ArrayList<>();
-            if (array != null) {
-                for (int i = 0; i < array.length(); i++) {
-                    JSONObject obj = array.optJSONObject(i);
-                    if (obj == null) continue;
-                    String prompt = optStr(obj, "prompt");
-                    String thumb = firstUrl(obj.optJSONArray("thumbs"));
-                    if (thumb.isEmpty()) thumb = optStr(obj, "cover");
-                    String image = firstUrl(obj.optJSONArray("images"));
-                    if (image.isEmpty()) image = thumb;
-                    if (thumb.isEmpty()) thumb = image;
-                    if (thumb.isEmpty() || prompt.isEmpty()) continue;
-
-                    String rawModel = optStr(obj, "model").toLowerCase(Locale.ROOT);
-                    String provider = optStr(obj, "mediaProvider").toLowerCase(Locale.ROOT);
-                    String displayModel = (rawModel.contains("2") || provider.contains("grok")) ? "Grok" : "GPT";
-                    int[] dims = parseSize(optStr(obj, "size"));
-                    String ratio = inferRatio(dims[0], dims[1]);
-                    boolean nsfw = obj.optBoolean("nsfw", false);
-                    String author = optStr(obj, "nickname");
-                    String id = String.valueOf(obj.opt("id"));
-                    items.add(new Item("plaza", id, "", prompt, thumb, image,
-                            "", "", "", displayModel, ratio, nsfw, author, dims[0], dims[1]));
-                }
-            }
-            boolean hasMore = root.optBoolean("hasMore", items.size() >= pageSize);
-            return new PageResult(items, hasMore);
+            return parsePlazaPage(new JSONObject(new String(out.toByteArray(), StandardCharsets.UTF_8)), pageSize);
         } catch (org.json.JSONException e) {
             throw new IOException("创意广场数据解析失败。");
         } finally {
             conn.disconnect();
         }
+    }
+
+    private static String plazaUrl(String raw) {
+        if (raw == null || raw.trim().isEmpty()) return "";
+        try {
+            String path = raw.trim();
+            URI value = URI.create(path);
+            if (!value.isAbsolute() && !path.startsWith("/") && !path.startsWith("media/")) return "";
+            URI url = URI.create(BASE + "/").resolve(value);
+            if (!"https".equalsIgnoreCase(url.getScheme()) || url.getHost() == null
+                    || url.getUserInfo() != null || url.getPath().length() <= 1) return "";
+            return url.toString();
+        } catch (IllegalArgumentException e) {
+            return "";
+        }
+    }
+
+    private static String plazaImage(JSONObject obj, String arrayName, String fallback) {
+        JSONArray values = obj.optJSONArray(arrayName);
+        if (values != null) {
+            for (int i = 0; i < values.length(); i++) {
+                String url = plazaUrl(values.optString(i, ""));
+                if (!url.isEmpty()) return url;
+            }
+        }
+        return plazaUrl(optStr(obj, fallback));
+    }
+
+    static PageResult parsePlazaPage(JSONObject root, int pageSize) {
+        JSONArray array = root.optJSONArray("items");
+        List<Item> items = new ArrayList<>();
+        if (array != null) {
+            for (int i = 0; i < array.length(); i++) {
+                JSONObject obj = array.optJSONObject(i);
+                if (obj == null) continue;
+                String prompt = optStr(obj, "prompt");
+                String thumb = plazaImage(obj, "thumbs", "cover");
+                String image = plazaImage(obj, "images", "imageUrl");
+                if (image.isEmpty()) image = thumb;
+                if (thumb.isEmpty()) thumb = image;
+                if (thumb.isEmpty() || prompt.isEmpty()) continue;
+
+                String rawModel = optStr(obj, "model").toLowerCase(Locale.ROOT);
+                String provider = optStr(obj, "mediaProvider").toLowerCase(Locale.ROOT);
+                String displayModel = (rawModel.contains("2") || provider.contains("grok")) ? "Grok" : "GPT";
+                int[] dims = parseSize(optStr(obj, "size"));
+                String ratio = inferRatio(dims[0], dims[1]);
+                boolean nsfw = obj.optBoolean("nsfw", false);
+                String author = optStr(obj, "nickname");
+                String id = String.valueOf(obj.opt("id"));
+                items.add(new Item("plaza", id, "", prompt, thumb, image,
+                        "", "", "", displayModel, ratio, nsfw, author, dims[0], dims[1]));
+            }
+        }
+        boolean hasMore = root.optBoolean("hasMore", items.size() >= pageSize);
+        return new PageResult(items, hasMore);
     }
 
     // ==================== 发现灵感（aiart.pics + opennana.com 在线分页拉取） ====================
@@ -981,7 +1020,17 @@ final class InspirationRepository {
     // ==================== 渐进式图片加载与缓存 ====================
 
     static void loadImage(Context context, ImageView target, String url, int maxDim) {
-        if (target == null || url == null || url.isEmpty()) return;
+        loadImage(context, target, url, maxDim, null);
+    }
+
+    static void loadImage(Context context, ImageView target, String url, int maxDim, Runnable onFailure) {
+        if (target == null) return;
+        if (url == null || url.isEmpty()) {
+            target.setTag(null);
+            target.setImageDrawable(null);
+            if (onFailure != null) onFailure.run();
+            return;
+        }
         String cacheKey = maxDim + ":" + url;
         target.setTag(cacheKey);
         Bitmap cached = MEMORY_CACHE.get(cacheKey);
@@ -999,6 +1048,10 @@ final class InspirationRepository {
                 MEMORY_CACHE.put(cacheKey, bitmap);
                 MAIN.post(() -> {
                     if (cacheKey.equals(target.getTag())) MotionKit.fadeInBitmap(target, bitmap);
+                });
+            } else if (onFailure != null) {
+                MAIN.post(() -> {
+                    if (cacheKey.equals(target.getTag())) onFailure.run();
                 });
             }
         });

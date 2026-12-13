@@ -1,6 +1,6 @@
 {
-  "versionCode": 22,
-  "versionName": "0.8.13",
-  "downloadUrl": "https://github.com/981029l/jianyu/releases/download/v0.8.13/Jianyu-v0.8.13.apk",
-  "releaseNotes": "1. 地址图片下载遇到断网、读取停滞或临时服务错误时，自动重连最多 3 次，显示重连及实际下载进度。\n2. 服务端支持文件版本校验与 Range 时，从已下载位置继续；停止等待或重新打开应用后仍可恢复，成功保存或删除记录时清理缓存。\n3. 保持取消 3 分钟下载总时限，保留单次读取等待 90 秒；不支持安全续传时完整重下，不重复提交生图请求。\n4. 本次为客户端重连与续传优化，未接入大陆 CDN，不保证原图片服务器带宽提速。"
+  "versionCode": 24,
+  "versionName": "0.8.15",
+  "downloadUrl": "https://github.com/981029l/jianyu/releases/download/v0.8.15/Jianyu-v0.8.15.apk",
+  "releaseNotes": "修复创意广场列表、详情和旧收藏中的图片空白问题。图片加载失败时，可点击重试。保留线路 1 的生图服务配置更新。"
 }

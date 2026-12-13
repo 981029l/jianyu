@@ -1932,6 +1932,9 @@ public final class MainActivity extends Activity {
         new Thread(() -> {
             try {
                 InspirationRepository.PageResult result = InspirationRepository.fetchPlazaPage(nextPage, PLAZA_PAGE_SIZE);
+                if (nextPage == 1 && result.items.isEmpty()) {
+                    throw new IOException("暂时没有可显示的广场作品，请稍后重试。");
+                }
                 uiHandler.post(() -> {
                     plazaLoading = false;
                     plazaPage = nextPage;
