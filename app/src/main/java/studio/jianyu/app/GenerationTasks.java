@@ -100,7 +100,7 @@ final class GenerationTasks {
         String error = null;
         try {
             Uri reference = record.hasRef && !record.refUriStr.isEmpty() ? Uri.parse(record.refUriStr) : null;
-            imageId = task.service.run(record.prompt, record.wireModel, record.ratio, reference, record.nsfw);
+            imageId = task.service.run(record.route, record.prompt, record.wireModel, record.ratio, reference, record.nsfw);
         } catch (Exception e) {
             boolean downloading = record.status == GenerationRecord.STATUS_DOWNLOADING;
             error = e instanceof java.net.SocketTimeoutException || e instanceof java.net.SocketException

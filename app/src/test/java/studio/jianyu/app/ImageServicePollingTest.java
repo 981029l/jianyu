@@ -376,6 +376,43 @@ public class ImageServicePollingTest {
         return conn;
     }
 
+    @Test public void fetchLine2ImageModelsFiltersImageTypeAndCaches() throws Exception {
+        String payload = "{\"object\":\"list\",\"data\":["
+                + "{\"id\":\"gpt-5.6\",\"type\":\"text\",\"max_images_per_request\":null},"
+                + "{\"id\":\"auto\",\"type\":\"text\",\"max_images_per_request\":null},"
+                + "{\"id\":\"image-2.6\",\"type\":\"image\",\"max_images_per_request\":4}"
+                + "]}";
+        HttpsURLConnection modelsConn = response(200, payload);
+        doReturn(modelsConn).when(service).connect(argThat(url -> url.toString().endsWith("/v1/models")), anyInt());
+        List<String> models = service.fetchLine2ImageModels();
+        assertEquals(Arrays.asList("image-2.6"), models);
+        assertEquals(Arrays.asList("image-2.6"), service.cachedLine2Models());
+    }
+
+    @Test public void explicitRouteTwoRoutesCustomModelToLine2AndSavesAnimatedGif() throws Exception {
+        byte[] gif = new byte[]{
+                'G', 'I', 'F', '8', '9', 'a', 1, 0, 1, 0, (byte) 0x80, 0, 0,
+                0, 0, 0, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF,
+                0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 1, 0, 0x3B
+        };
+        HttpsURLConnection submit = response(202, "{\"task_id\":\"task-gif\"}");
+        HttpsURLConnection poll = response(200, "{\"items\":[{\"status\":\"completed\",\"results\":[{\"url\":\"https://example.test/anim.gif\"}]}]}");
+        HttpsURLConnection download = mock(HttpsURLConnection.class);
+        when(download.getResponseCode()).thenReturn(200);
+        when(download.getContentType()).thenReturn("image/gif");
+        when(download.getContentLengthLong()).thenReturn((long) gif.length);
+        when(download.getInputStream()).thenReturn(new ByteArrayInputStream(gif));
+        doReturn(submit).when(service).connect(argThat(url -> url.toString().endsWith("/v1/images/generations")), anyInt());
+        doReturn(poll).when(service).connect(argThat(url -> url.toString().endsWith("?ids=task-gif")), anyInt());
+        doReturn(download).when(service).connect(argThat(url -> url.toString().equals("https://example.test/anim.gif")), anyInt());
+
+        String savedId = service.run(ImageService.ROUTE_LINE2, "海浪动图", "custom-anim-v1", "1:1", null, false);
+        assertTrue(savedId.endsWith(".gif"));
+        File savedFile = new File(new File(context.getFilesDir(), "images"), savedId);
+        assertTrue(savedFile.isFile());
+        assertTrue(ImageService.isAnimatedImageFile(savedFile));
+    }
+
     private HttpsURLConnection response(int status, String json) throws Exception {
         HttpsURLConnection conn = mock(HttpsURLConnection.class);
         when(conn.getResponseCode()).thenReturn(status);

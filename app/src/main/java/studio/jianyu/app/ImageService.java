@@ -33,8 +33,11 @@ import javax.net.ssl.HttpsURLConnection;
 
 final class ImageService {
     static final int IMAGE_LIMIT = 24 * 1024 * 1024;
+    static final int ROUTE_LINE1 = 0;
+    static final int ROUTE_LINE2 = 1;
     static final String PENDING_PREFS = "pending-image";
     static final String GROK_NSFW_RATIO = "2:3";
+    private static final String KEY_LINE2_MODELS_CACHE = "line2_models_cache";
     private static final String GROK_NSFW_SIZE = "1024x1536";
     private static final Object KEY_LOCK = new Object();
     private static final int REFERENCE_LIMIT = 4 * 1024 * 1024;
@@ -115,9 +118,91 @@ final class ImageService {
 
     boolean isDirectMode() { return gatewayEndpoint().isEmpty(); }
     boolean isConfigured() { return !isDirectMode() || !activeKeysLine1().isEmpty() || !activeKeysLine2().isEmpty(); }
-    boolean isLineConfigured(String model) {
+    boolean isLineConfigured(int route) {
         if (!isDirectMode()) return true;
-        return isLine2(model) ? !activeKeysLine2().isEmpty() : !activeKeysLine1().isEmpty();
+        return route == ROUTE_LINE2 ? !activeKeysLine2().isEmpty() : !activeKeysLine1().isEmpty();
+    }
+    boolean isLineConfigured(String model) {
+        return isLineConfigured(isLine2(model) ? ROUTE_LINE2 : ROUTE_LINE1);
+    }
+
+    List<String> cachedLine2Models() {
+        List<String> list = new ArrayList<>();
+        String raw = config.getString(KEY_LINE2_MODELS_CACHE, "");
+        if (raw == null || raw.trim().isEmpty()) return list;
+        try {
+            JSONArray arr = new JSONArray(raw);
+            LinkedHashSet<String> seen = new LinkedHashSet<>();
+            for (int i = 0; i < arr.length(); i++) {
+                String id = arr.optString(i, "").trim();
+                if (!id.isEmpty()) seen.add(id);
+            }
+            list.addAll(seen);
+        } catch (JSONException ignored) { }
+        return list;
+    }
+
+    private void saveLine2ModelsCache(List<String> models) {
+        if (models == null || models.isEmpty()) return;
+        JSONArray arr = new JSONArray();
+        for (String id : models) {
+            if (id != null && !id.trim().isEmpty()) arr.put(id.trim());
+        }
+        config.edit().putString(KEY_LINE2_MODELS_CACHE, arr.toString()).apply();
+    }
+
+    static List<String> parseLine2Models(JSONObject body) {
+        List<String> imageOnly = new ArrayList<>();
+        List<String> allIds = new ArrayList<>();
+        boolean hasTypeField = false;
+        if (body == null) return imageOnly;
+        JSONArray data = body.optJSONArray("data");
+        if (data == null) return imageOnly;
+        LinkedHashSet<String> imageSeen = new LinkedHashSet<>();
+        LinkedHashSet<String> allSeen = new LinkedHashSet<>();
+        for (int i = 0; i < data.length(); i++) {
+            JSONObject item = data.optJSONObject(i);
+            if (item == null) continue;
+            String id = jsonString(item, "id");
+            if (id.isEmpty()) continue;
+            allSeen.add(id);
+            String type = jsonString(item, "type");
+            if (!type.isEmpty()) {
+                hasTypeField = true;
+                if ("image".equalsIgnoreCase(type)) imageSeen.add(id);
+            }
+        }
+        imageOnly.addAll(imageSeen);
+        allIds.addAll(allSeen);
+        return hasTypeField ? imageOnly : allIds;
+    }
+
+    List<String> fetchLine2ImageModels() throws IOException {
+        List<String> keys = activeKeysLine2();
+        if (keys.isEmpty()) throw new IOException("请先配置线路 2 密钥。");
+        int status = 502;
+        JSONObject body = new JSONObject();
+        for (String key : keys) {
+            HttpsURLConnection conn = connect(new URL(LINE2_BASE + "/v1/models"), 15000);
+            try {
+                conn.setRequestMethod("GET");
+                conn.setRequestProperty("Authorization", "Bearer " + key);
+                conn.setRequestProperty("Accept", "application/json");
+                status = conn.getResponseCode();
+                body = readJson(conn, status);
+            } finally {
+                conn.disconnect();
+            }
+            if (status != 401 && status != 403) break;
+        }
+        if (status < 200 || status >= 300) {
+            String detail = extractDetail(body);
+            throw new IOException(formatError("获取线路 2 模型列表失败（HTTP " + status + "）。", detail));
+        }
+        List<String> models = parseLine2Models(body);
+        if (models.isEmpty()) throw new IOException("线路 2 未返回可用的生图模型。");
+        saveLine2ModelsCache(models);
+        return models;
     }
 
     static List<String> parseKeys(String raw) {
@@ -250,6 +335,10 @@ final class ImageService {
             if (bytes >= 1024 * 1024) sb.append(String.format(Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024.0)));
             else sb.append(Math.max(1, bytes / 1024)).append(" KB");
         }
+        if (isAnimatedImageFile(file)) {
+            if (sb.length() > 0) sb.append(" · ");
+            sb.append("动图");
+        }
         int dash = id.indexOf('-');
         if (dash > 0) {
             try {
@@ -372,7 +461,8 @@ final class ImageService {
 
     static boolean isLine2(String wireModel) {
         if (wireModel == null) return false;
-        return wireModel.startsWith("gpt-image-") || wireModel.startsWith("gpt-") || "GPT-2.5".equalsIgnoreCase(wireModel);
+        return wireModel.startsWith("gpt-image-") || wireModel.startsWith("gpt-")
+                || "GPT-2.5".equalsIgnoreCase(wireModel) || "image-2.6".equalsIgnoreCase(wireModel);
     }
 
     private static String wireToDisplayModel(String wireModel) {
@@ -382,7 +472,7 @@ final class ImageService {
         if ("gpt-image-2.5-flare".equals(wireModel)) return "GPT-2.5 Flare";
         if ("gpt-image-2.5-sunburst".equals(wireModel)) return "GPT-2.5 Sunburst";
         if ("gpt-image-2".equals(wireModel)) return "GPT-2";
-        return wireModel == null ? "GPT-2.5" : wireModel;
+        return wireModel == null || wireModel.isEmpty() ? "image-2.6" : wireModel;
     }
 
     static String generationRatio(String model, String ratio, boolean nsfw) {
@@ -390,13 +480,17 @@ final class ImageService {
     }
 
     String run(String prompt, String model, String ratio, Uri reference, boolean nsfw) throws Exception {
+        return run(isLine2(model) ? ROUTE_LINE2 : ROUTE_LINE1, prompt, model, ratio, reference, nsfw);
+    }
+
+    String run(int route, String prompt, String model, String ratio, Uri reference, boolean nsfw) throws Exception {
         if (cancelled) throw new IOException("已取消本次等待。");
         if (isSubmissionUnconfirmed() && !hasPending())
             throw new IOException("上次提交结果尚未确认，请先核对服务端记录，避免重复生成。");
         if (!hasPending()) ratio = generationRatio(model, ratio, nsfw);
         reportProgress(hasPending() ? GenerationRecord.STATUS_RUNNING : GenerationRecord.STATUS_SUBMITTING);
         if (!isDirectMode()) return runGateway(prompt, model, ratio, reference, nsfw);
-        return runDirect(prompt, model, ratio, reference, nsfw);
+        return runDirect(route, prompt, model, ratio, reference, nsfw);
     }
 
     private void markSubmitting() {
@@ -498,11 +592,16 @@ final class ImageService {
         }
     }
 
-    private String runDirect(String prompt, String model, String ratio, Uri reference, boolean nsfw) throws Exception {
+    private String runDirect(int route, String prompt, String model, String ratio, Uri reference, boolean nsfw) throws Exception {
+        int effectiveRoute = route;
         if (hasPending()) {
             model = pending.getString("model", model);
+            int savedRoute = pending.getInt("route", -1);
+            if (savedRoute == ROUTE_LINE1 || savedRoute == ROUTE_LINE2) {
+                effectiveRoute = savedRoute;
+            }
         }
-        if (isLine2(model)) {
+        if (effectiveRoute == ROUTE_LINE2) {
             return runDirectLine2(prompt, model, ratio, reference);
         } else {
             return runDirectLine1(prompt, model, ratio, reference, nsfw);
@@ -600,7 +699,7 @@ final class ImageService {
             String url = jsonString(container, "url");
             if (url.isEmpty()) url = jsonString(container, "image_url");
             if (url.startsWith("https://") || url.startsWith("http://")) {
-                savePending(prompt, task, url, usedKey, model, ratio);
+                savePending(ROUTE_LINE1, prompt, task, url, usedKey, model, ratio);
                 return download(url, prompt, meta);
             }
             task = jsonTaskId(result, task);
@@ -622,7 +721,7 @@ final class ImageService {
             }
             if (status < 200 || status >= 300) {
                 if (status == 410) { forget(); throw new IOException("原任务已失效，请核对任务与额度记录。"); }
-                if (!task.isEmpty()) savePending(prompt, task, "", usedKey, model, ratio);
+                if (!task.isEmpty()) savePending(ROUTE_LINE1, prompt, task, "", usedKey, model, ratio);
                 if (!task.isEmpty() && isRetryableStatus(status)) {
                     submit = false;
                     awaitNextPoll(GenerationRecord.STATUS_RUNNING);
@@ -637,7 +736,7 @@ final class ImageService {
                 throw new IOException(formatError(base, detailText));
             }
             if (!task.isEmpty()) {
-                savePending(prompt, task, "", usedKey, model, ratio);
+                savePending(ROUTE_LINE1, prompt, task, "", usedKey, model, ratio);
                 submit = false;
                 awaitNextPoll(pollingStatus(state));
                 continue;
@@ -695,6 +794,7 @@ final class ImageService {
                     fields.put("model", model);
                     fields.put("prompt", prompt);
                     fields.put("n", "1");
+                    fields.put("async", "true");
                     fields.put("response_format", "url");
                     HttpsURLConnection conn = openTracked(new URL(LINE2_BASE + "/v1/images/edits"), 1900000);
                     try {
@@ -738,7 +838,7 @@ final class ImageService {
 
             task = jsonTaskId(result, task);
             taskKey = usedKey;
-            if (!task.isEmpty()) savePending(prompt, task, "", usedKey, model, ratio);
+            if (!task.isEmpty()) savePending(ROUTE_LINE2, prompt, task, "", usedKey, model, ratio);
             String detailText = extractDetail(result);
             if (status < 200 || status >= 300) {
                 if (status == 410) { forget(); throw new IOException("原任务已失效，请核对任务与额度记录。"); }
@@ -755,42 +855,35 @@ final class ImageService {
                 else base = "线路 2 未返回作品，请核对任务记录。";
                 throw new IOException(formatError(base, detailText));
             }
-            JSONArray directData = result.optJSONArray("data");
-            if (directData != null) {
-                for (int i = 0; i < directData.length(); i++) {
-                    String url = jsonString(directData.optJSONObject(i), "url");
-                    if (url.startsWith("https://") || url.startsWith("http://")) {
-                        savePending(prompt, task, url, usedKey, model, ratio);
-                        return download(url, prompt, meta);
-                    }
-                }
+            String directUrl = firstImageUrl(result);
+            if (!directUrl.isEmpty()) {
+                savePending(ROUTE_LINE2, prompt, task, directUrl, usedKey, model, ratio);
+                return download(directUrl, prompt, meta);
             }
             JSONArray pollItems = result.optJSONArray("items");
             JSONObject item = pollItems != null ? pollItems.optJSONObject(0) : null;
+            if (item == null) item = result.optJSONObject("result");
             if (item == null) item = result;
             String state = jsonString(item, "status").toLowerCase(Locale.ROOT);
+            if (state.isEmpty()) state = jsonString(item, "state").toLowerCase(Locale.ROOT);
             if ("failed".equals(state) || "text_review".equals(state) || "error".equals(state)
                     || "cancelled".equals(state) || "canceled".equals(state) || item.optBoolean("refunded", false)) {
                 forget();
                 String error = jsonString(item, "public_error");
                 if (error.isEmpty()) error = jsonString(item, "error_code");
+                if (error.isEmpty()) error = extractDetail(item);
                 if (error.isEmpty()) error = "生成未能交付画面，请调整描述后重试。";
                 throw new IOException(error);
             }
-            JSONArray results = item.optJSONArray("results");
-            if (results != null) {
-                for (int i = 0; i < results.length(); i++) {
-                    String url = jsonString(results.optJSONObject(i), "url");
-                    if (url.startsWith("https://") || url.startsWith("http://")) {
-                        savePending(prompt, task, url, usedKey, model, ratio);
-                        return download(url, prompt, meta);
-                    }
-                }
+            String itemUrl = firstImageUrl(item);
+            if (!itemUrl.isEmpty()) {
+                savePending(ROUTE_LINE2, prompt, task, itemUrl, usedKey, model, ratio);
+                return download(itemUrl, prompt, meta);
             }
             String itemId = jsonString(item, "id");
             if (!itemId.isEmpty() && TASK_ID.matcher(itemId).matches()) task = itemId;
             if (!task.isEmpty()) {
-                savePending(prompt, task, "", usedKey, model, ratio);
+                savePending(ROUTE_LINE2, prompt, task, "", usedKey, model, ratio);
                 submit = false;
                 awaitNextPoll(pollingStatus(state));
                 continue;
@@ -864,12 +957,17 @@ final class ImageService {
     }
 
     private void savePending(String prompt, String task, String imageUrl, String key, String model, String ratio) {
+        savePending(-1, prompt, task, imageUrl, key, model, ratio);
+    }
+
+    private void savePending(int route, String prompt, String task, String imageUrl, String key, String model, String ratio) {
         if (task.isEmpty() && imageUrl.isEmpty()) return;
         SharedPreferences.Editor edit = pending.edit()
                 .remove("submissionUnconfirmed")
                 .putString("prompt", prompt)
                 .putString("model", model)
                 .putString("ratio", ratio);
+        if (route == ROUTE_LINE1 || route == ROUTE_LINE2) edit.putInt("route", route);
         if (!task.isEmpty()) edit.putString("task", task);
         if (!imageUrl.isEmpty()) edit.putString("url", imageUrl);
         if (!key.isEmpty()) edit.putString("key", key);
@@ -923,7 +1021,33 @@ final class ImageService {
     private static String jsonTaskId(JSONObject obj, String fallback) {
         String id = extractTaskField(obj);
         if (id.isEmpty() && obj != null) id = extractTaskField(obj.optJSONObject("detail"));
+        if (id.isEmpty() && obj != null) id = extractTaskField(obj.optJSONObject("data"));
+        if (id.isEmpty() && obj != null) id = extractTaskField(obj.optJSONObject("result"));
         return !id.isEmpty() && TASK_ID.matcher(id).matches() ? id : fallback;
+    }
+
+    private static String firstImageUrl(JSONObject obj) {
+        if (obj == null) return "";
+        String direct = jsonString(obj, "url");
+        if (direct.isEmpty()) direct = jsonString(obj, "image_url");
+        if (direct.startsWith("https://") || direct.startsWith("http://")) return direct;
+        for (String arrayKey : new String[]{"data", "results", "images"}) {
+            JSONArray arr = obj.optJSONArray(arrayKey);
+            if (arr == null) continue;
+            for (int i = 0; i < arr.length(); i++) {
+                Object entry = arr.opt(i);
+                String url = entry instanceof String ? ((String) entry).trim()
+                        : entry instanceof JSONObject ? jsonString((JSONObject) entry, "url") : "";
+                if (url.isEmpty() && entry instanceof JSONObject) url = jsonString((JSONObject) entry, "image_url");
+                if (url.startsWith("https://") || url.startsWith("http://")) return url;
+            }
+        }
+        JSONObject nested = obj.optJSONObject("result");
+        if (nested != null) {
+            String url = firstImageUrl(nested);
+            if (!url.isEmpty()) return url;
+        }
+        return "";
     }
 
     private static String normalizeText(String text) {
@@ -1125,7 +1249,41 @@ final class ImageService {
         if ("image/png".equals(info.outMimeType)) return "png";
         if ("image/jpeg".equals(info.outMimeType)) return "jpg";
         if ("image/webp".equals(info.outMimeType)) return "webp";
+        if ("image/gif".equals(info.outMimeType)) return "gif";
         return null;
+    }
+
+    static String sniffExtension(File file) {
+        if (file == null || !file.isFile() || file.length() < 12) return null;
+        byte[] head = new byte[12];
+        try (InputStream in = new FileInputStream(file)) {
+            int n = in.read(head);
+            if (n < 6) return null;
+            if (head[0] == 'G' && head[1] == 'I' && head[2] == 'F' && head[3] == '8'
+                    && (head[4] == '7' || head[4] == '9') && head[5] == 'a') return "gif";
+            if (n >= 12 && head[0] == 'R' && head[1] == 'I' && head[2] == 'F' && head[3] == 'F'
+                    && head[8] == 'W' && head[9] == 'E' && head[10] == 'B' && head[11] == 'P') return "webp";
+            if (n >= 8 && (head[0] & 0xFF) == 0x89 && head[1] == 'P' && head[2] == 'N' && head[3] == 'G') return "png";
+            if ((head[0] & 0xFF) == 0xFF && (head[1] & 0xFF) == 0xD8 && (head[2] & 0xFF) == 0xFF) return "jpg";
+        } catch (IOException ignored) { }
+        return null;
+    }
+
+    static boolean isAnimatedImageFile(File file) {
+        if (file == null || !file.isFile()) return false;
+        String name = file.getName().toLowerCase(Locale.ROOT);
+        if (name.endsWith(".gif")) return true;
+        String sniffed = sniffExtension(file);
+        if ("gif".equals(sniffed)) return true;
+        if (!"webp".equals(sniffed)) return false;
+        byte[] buf = new byte[(int) Math.min(file.length(), 4096)];
+        try (InputStream in = new FileInputStream(file)) {
+            int read = in.read(buf);
+            for (int i = 12; i + 4 <= read; i++) {
+                if (buf[i] == 'A' && buf[i + 1] == 'N' && buf[i + 2] == 'I' && buf[i + 3] == 'M') return true;
+            }
+        } catch (IOException ignored) { }
+        return false;
     }
 
     private String save(InputStream in, String prompt, String meta) throws IOException {
@@ -1145,6 +1303,7 @@ final class ImageService {
         info.inJustDecodeBounds = true;
         BitmapFactory.decodeFile(tmp.getPath(), info);
         String ext = extension(info);
+        if (ext == null) ext = sniffExtension(tmp);
         if (ext == null) {
             if (tmp.equals(checkpoint.file)) checkpoint.reset();
             throw new IOException("结果不是支持的图片格式。");

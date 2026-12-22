@@ -40,6 +40,7 @@ public class CreationInputTest {
             set(name, activity.getResources().getStringArray(id));
         }
         ImageService service = mock(ImageService.class);
+        when(service.isLineConfigured(anyInt())).thenReturn(true);
         when(service.isLineConfigured(anyString())).thenReturn(true);
         set("service", service);
         set("prefs", activity.getSharedPreferences("creation-test", 0));

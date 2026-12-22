@@ -156,13 +156,16 @@ public final class MainActivity extends Activity {
     private String draft = "", current = "";
     private int selectedRoute = 0; // 0: 线路 1, 1: 线路 2
     private int modelLine1 = 0; // 0: GPT, 1: Grok
-    private int modelLine2 = 0; // 0: GPT-2.5, 1: GPT-2.5 Flare, 2: GPT-2.5 Sunburst, 3: GPT-2
+    private int modelLine2 = 0; // 线路 2 动态模型索引
     private int ratio;
     private boolean nsfw;
     private boolean safeBrowse = true;
     private int libraryFilter = 0; // 0: 全部, 1: GPT, 2: Grok
     private boolean librarySelectMode = false;
     private final Set<String> librarySelected = new LinkedHashSet<>();
+    private boolean line2ModelsLoading = false;
+    private boolean line2ModelsSynced = false;
+    private String line2ModelsError = "";
 
     private String[] routes, modelsLine1, wireModelsLine1, modelsLine2, wireModelsLine2, ratios;
     private Uri reference;
@@ -205,11 +208,15 @@ public final class MainActivity extends Activity {
         wireModelsLine1 = getResources().getStringArray(R.array.wire_models_line1);
         modelsLine2 = getResources().getStringArray(R.array.models_line2);
         wireModelsLine2 = getResources().getStringArray(R.array.wire_models_line2);
+        List<String> cachedLine2 = service.cachedLine2Models();
+        if (!cachedLine2.isEmpty()) {
+            applyLine2Models(cachedLine2);
+        }
         ratios = getResources().getStringArray(R.array.ratios);
 
         selectedRoute = prefs.getInt("selected_route", 0);
-        modelLine1 = prefs.getInt("model_line1", 0);
-        modelLine2 = prefs.getInt("model_line2", 0);
+        modelLine1 = Math.max(0, Math.min(prefs.getInt("model_line1", 0), Math.max(0, modelsLine1.length - 1)));
+        modelLine2 = resolveLine2Index(prefs.getString("model_line2_id", ""), prefs.getInt("model_line2", 0));
 
         if (state != null) {
             draft = state.getString("draft", "");
@@ -244,6 +251,9 @@ public final class MainActivity extends Activity {
         if (!autoCheckedUpdate) {
             autoCheckedUpdate = true;
             checkUpdate(true);
+        }
+        if (service.isLineConfigured(ImageService.ROUTE_LINE2)) {
+            refreshLine2Models(false, null);
         }
         handleGenerationIntent(getIntent());
     }
@@ -320,12 +330,74 @@ public final class MainActivity extends Activity {
 
     private void setActiveModelIndex(int idx) {
         if (selectedRoute == 0) {
-            modelLine1 = Math.max(0, Math.min(idx, modelsLine1.length - 1));
+            modelLine1 = Math.max(0, Math.min(idx, Math.max(0, modelsLine1.length - 1)));
             prefs.edit().putInt("model_line1", modelLine1).apply();
         } else {
-            modelLine2 = Math.max(0, Math.min(idx, modelsLine2.length - 1));
-            prefs.edit().putInt("model_line2", modelLine2).apply();
+            modelLine2 = Math.max(0, Math.min(idx, Math.max(0, modelsLine2.length - 1)));
+            String wireId = modelLine2 < wireModelsLine2.length ? wireModelsLine2[modelLine2] : "";
+            prefs.edit().putInt("model_line2", modelLine2).putString("model_line2_id", wireId).apply();
         }
+    }
+
+    private int resolveLine2Index(String savedId, int fallbackIndex) {
+        if (wireModelsLine2 == null || wireModelsLine2.length == 0) return 0;
+        if (savedId != null && !savedId.isEmpty()) {
+            for (int i = 0; i < wireModelsLine2.length; i++) {
+                if (wireModelsLine2[i].equalsIgnoreCase(savedId)) return i;
+            }
+        }
+        return Math.max(0, Math.min(fallbackIndex, wireModelsLine2.length - 1));
+    }
+
+    private void applyLine2Models(List<String> ids) {
+        if (ids == null || ids.isEmpty()) return;
+        String previousId = wireModelsLine2 != null && modelLine2 >= 0 && modelLine2 < wireModelsLine2.length
+                ? wireModelsLine2[modelLine2] : (prefs != null ? prefs.getString("model_line2_id", "") : "");
+        String[] next = ids.toArray(new String[0]);
+        wireModelsLine2 = next;
+        modelsLine2 = next;
+        modelLine2 = resolveLine2Index(previousId, modelLine2);
+        if (prefs != null && modelLine2 < wireModelsLine2.length) {
+            prefs.edit().putInt("model_line2", modelLine2).putString("model_line2_id", wireModelsLine2[modelLine2]).apply();
+        }
+    }
+
+    private void refreshLine2Models(boolean userInitiated, Runnable onUpdated) {
+        if (line2ModelsLoading) return;
+        if (service == null || !service.isLineConfigured(ImageService.ROUTE_LINE2)) {
+            line2ModelsError = "未配置线路 2 密钥";
+            if (userInitiated && onUpdated != null) uiHandler.post(onUpdated);
+            return;
+        }
+        line2ModelsLoading = true;
+        line2ModelsError = "";
+        if (userInitiated && onUpdated != null) uiHandler.post(onUpdated);
+        new Thread(() -> {
+            try {
+                List<String> fetched = service.fetchLine2ImageModels();
+                uiHandler.post(() -> {
+                    line2ModelsLoading = false;
+                    line2ModelsSynced = true;
+                    line2ModelsError = "";
+                    applyLine2Models(fetched);
+                    refreshHomeDynamic();
+                    if (onUpdated != null) onUpdated.run();
+                    if (userInitiated) {
+                        Toast.makeText(MainActivity.this, "已同步线路 2 可用模型（" + fetched.size() + " 个）", Toast.LENGTH_SHORT).show();
+                    }
+                });
+            } catch (Exception e) {
+                String msg = e.getMessage() == null || e.getMessage().isEmpty() ? "模型列表同步失败" : e.getMessage();
+                uiHandler.post(() -> {
+                    line2ModelsLoading = false;
+                    line2ModelsError = msg;
+                    if (onUpdated != null) onUpdated.run();
+                    if (userInitiated) {
+                        Toast.makeText(MainActivity.this, msg, Toast.LENGTH_SHORT).show();
+                    }
+                });
+            }
+        }, "jianyu-line2-models").start();
     }
 
     private String activeModelDisplayName() {
@@ -1109,7 +1181,7 @@ public final class MainActivity extends Activity {
                 contentSlot.addView(routeSeg, rslp);
 
                 TextView routeHint = UiKit.text(MainActivity.this,
-                        selectedRoute == 0 ? "经典线路 · 支持 GPT / Grok 稳定生成" : "新版线路 · 支持 GPT-2.5 多模型与图生图",
+                        selectedRoute == 0 ? "经典线路 · 支持 GPT / Grok 稳定生成" : "新版线路 · 自动拉取 /v1/models 可用生图模型，支持图生图与动图",
                         11f, UiKit.MUTED, false);
                 LinearLayout.LayoutParams rhlp = new LinearLayout.LayoutParams(-2, -2);
                 rhlp.topMargin = dp(4);
@@ -1117,8 +1189,8 @@ public final class MainActivity extends Activity {
                 contentSlot.addView(routeHint, rhlp);
 
                 // 2. 模型引擎选择
-                contentSlot.addView(UiKit.text(MainActivity.this, "模型引擎", 12.5f, UiKit.MUTED, true));
                 if (selectedRoute == 0) {
+                    contentSlot.addView(UiKit.text(MainActivity.this, "模型引擎", 12.5f, UiKit.MUTED, true));
                     LinearLayout seg1 = UiKit.segmentedControl(MainActivity.this, modelsLine1, modelLine1, idx -> {
                         if (modelLine1 != idx) {
                             modelLine1 = idx;
@@ -1131,31 +1203,52 @@ public final class MainActivity extends Activity {
                     slp1.topMargin = dp(8);
                     contentSlot.addView(seg1, slp1);
                 } else {
-                    String[] row1 = new String[]{modelsLine2[0], modelsLine2[1]};
-                    String[] row2 = new String[]{modelsLine2[2], modelsLine2[3]};
-                    LinearLayout seg1 = UiKit.segmentedControl(MainActivity.this, row1, modelLine2 <= 1 ? modelLine2 : -1, idx -> {
-                        if (modelLine2 != idx) {
-                            modelLine2 = idx;
-                            prefs.edit().putInt("model_line2", modelLine2).apply();
-                            refreshHomeDynamic();
-                            run();
+                    LinearLayout modelHeader = new LinearLayout(MainActivity.this);
+                    modelHeader.setOrientation(LinearLayout.HORIZONTAL);
+                    modelHeader.setGravity(Gravity.CENTER_VERTICAL);
+                    modelHeader.addView(UiKit.text(MainActivity.this, "模型引擎", 12.5f, UiKit.MUTED, true),
+                            new LinearLayout.LayoutParams(0, -2, 1));
+                    modelHeader.addView(UiKit.pillTagButton(MainActivity.this, R.drawable.ic_sparkles,
+                            line2ModelsLoading ? "同步中…" : "刷新模型", UiKit.BLUE_SOFT, UiKit.BLUE,
+                            () -> refreshLine2Models(true, this)));
+                    contentSlot.addView(modelHeader);
+                    if (!line2ModelsSynced && !line2ModelsLoading && service.isLineConfigured(ImageService.ROUTE_LINE2)) {
+                        refreshLine2Models(false, this);
+                    }
+                    int count = modelsLine2 == null ? 0 : modelsLine2.length;
+                    if (count == 0) {
+                        TextView empty = UiKit.text(MainActivity.this, "暂无可用模型，请点击刷新模型", 12f, UiKit.MUTED, false);
+                        LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(-2, -2);
+                        elp.topMargin = dp(8);
+                        contentSlot.addView(empty, elp);
+                    } else {
+                        for (int start = 0; start < count; start += 2) {
+                            final int rowStart = start;
+                            int rowLen = Math.min(2, count - start);
+                            String[] row = new String[rowLen];
+                            System.arraycopy(modelsLine2, start, row, 0, rowLen);
+                            int selInRow = (modelLine2 >= start && modelLine2 < start + rowLen) ? (modelLine2 - start) : -1;
+                            LinearLayout seg = UiKit.segmentedControl(MainActivity.this, row, selInRow, idx -> {
+                                int targetIdx = rowStart + idx;
+                                if (modelLine2 != targetIdx) {
+                                    modelLine2 = targetIdx;
+                                    String wireId = modelLine2 < wireModelsLine2.length ? wireModelsLine2[modelLine2] : "";
+                                    prefs.edit().putInt("model_line2", modelLine2).putString("model_line2_id", wireId).apply();
+                                    refreshHomeDynamic();
+                                    run();
+                                }
+                            });
+                            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, -2);
+                            slp.topMargin = dp(start == 0 ? 8 : 6);
+                            contentSlot.addView(seg, slp);
                         }
-                    });
-                    LinearLayout.LayoutParams slp1 = new LinearLayout.LayoutParams(-1, -2);
-                    slp1.topMargin = dp(8);
-                    contentSlot.addView(seg1, slp1);
-
-                    LinearLayout seg2 = UiKit.segmentedControl(MainActivity.this, row2, modelLine2 >= 2 ? (modelLine2 - 2) : -1, idx -> {
-                        if (modelLine2 != (idx + 2)) {
-                            modelLine2 = idx + 2;
-                            prefs.edit().putInt("model_line2", modelLine2).apply();
-                            refreshHomeDynamic();
-                            run();
-                        }
-                    });
-                    LinearLayout.LayoutParams slp2 = new LinearLayout.LayoutParams(-1, -2);
-                    slp2.topMargin = dp(6);
-                    contentSlot.addView(seg2, slp2);
+                    }
+                    if (!line2ModelsError.isEmpty()) {
+                        TextView err = UiKit.text(MainActivity.this, "提示：" + line2ModelsError, 11f, UiKit.MUTED, false);
+                        LinearLayout.LayoutParams errLp = new LinearLayout.LayoutParams(-2, -2);
+                        errLp.topMargin = dp(6);
+                        contentSlot.addView(err, errLp);
+                    }
                 }
 
                 TextView rTitle = UiKit.text(MainActivity.this, "画面比例", 12.5f, UiKit.MUTED, true);
@@ -3359,11 +3452,15 @@ public final class MainActivity extends Activity {
 
     private void generate() {
         String wireModel = activeWireModelName();
-        if (!service.isLineConfigured(wireModel)) {
+        if (!service.isLineConfigured(selectedRoute)) {
             String lineName = selectedRoute == 0 ? "线路 1" : "线路 2";
             new AlertDialog.Builder(this).setTitle(lineName + " 尚未配置密钥")
                     .setMessage("当前" + lineName + "尚未配置生图密钥，可以切换另一条线路。")
                     .setPositiveButton("我知道了", null).show();
+            return;
+        }
+        if (wireModel.isEmpty()) {
+            Toast.makeText(this, "请先选择或刷新可用模型", Toast.LENGTH_SHORT).show();
             return;
         }
         if (promptInput != null) draft = promptInput.getText().toString();
@@ -3430,7 +3527,7 @@ public final class MainActivity extends Activity {
 
     private String[] listLocalArtworkIds() {
         String[] ids = new File(getFilesDir(), "images")
-                .list((dir, n) -> n.endsWith(".png") || n.endsWith(".jpg") || n.endsWith(".webp"));
+                .list((dir, n) -> n.endsWith(".png") || n.endsWith(".jpg") || n.endsWith(".webp") || n.endsWith(".gif"));
         if (ids == null || ids.length == 0) return new String[0];
         Arrays.sort(ids, Collections.reverseOrder());
         return ids;
@@ -3452,42 +3549,35 @@ public final class MainActivity extends Activity {
 
     private void setModelByName(String name) {
         if (name == null || name.isEmpty()) return;
+        for (int i = 0; i < modelsLine2.length; i++) {
+            if (modelsLine2[i].equalsIgnoreCase(name) || wireModelsLine2[i].equalsIgnoreCase(name)) {
+                selectedRoute = 1;
+                modelLine2 = i;
+                prefs.edit().putInt("selected_route", selectedRoute)
+                        .putInt("model_line2", modelLine2)
+                        .putString("model_line2_id", wireModelsLine2[i]).apply();
+                return;
+            }
+        }
+        for (int i = 0; i < modelsLine1.length; i++) {
+            if (modelsLine1[i].equalsIgnoreCase(name) || wireModelsLine1[i].equalsIgnoreCase(name)) {
+                selectedRoute = 0;
+                modelLine1 = i;
+                prefs.edit().putInt("selected_route", selectedRoute).putInt("model_line1", modelLine1).apply();
+                return;
+            }
+        }
         String lower = name.toLowerCase(Locale.ROOT);
-        if (lower.contains("flare")) {
-            selectedRoute = 1;
-            modelLine2 = 1;
-        } else if (lower.contains("sunburst")) {
-            selectedRoute = 1;
-            modelLine2 = 2;
-        } else if (lower.equals("gpt-2") || lower.equals("gpt-image-2")) {
-            selectedRoute = 1;
-            modelLine2 = 3;
-        } else if (lower.contains("2.5") || lower.contains("gpt-image-2.5")) {
-            selectedRoute = 1;
-            modelLine2 = 0;
-        } else if (lower.contains("grok") || "image-2".equals(lower)) {
+        if (lower.contains("grok") || "image-2".equals(lower)) {
             selectedRoute = 0;
-            modelLine1 = 1;
+            modelLine1 = Math.min(1, Math.max(0, modelsLine1.length - 1));
         } else if ("image-1".equals(lower) || "gpt".equals(lower)) {
             selectedRoute = 0;
             modelLine1 = 0;
+        } else if (ImageService.isLine2(name)) {
+            selectedRoute = 1;
+            modelLine2 = Math.max(0, Math.min(modelLine2, Math.max(0, modelsLine2.length - 1)));
         } else {
-            for (int i = 0; i < modelsLine2.length; i++) {
-                if (modelsLine2[i].equalsIgnoreCase(name) || wireModelsLine2[i].equalsIgnoreCase(name)) {
-                    selectedRoute = 1;
-                    modelLine2 = i;
-                    prefs.edit().putInt("selected_route", selectedRoute).putInt("model_line2", modelLine2).apply();
-                    return;
-                }
-            }
-            for (int i = 0; i < modelsLine1.length; i++) {
-                if (modelsLine1[i].equalsIgnoreCase(name) || wireModelsLine1[i].equalsIgnoreCase(name)) {
-                    selectedRoute = 0;
-                    modelLine1 = i;
-                    prefs.edit().putInt("selected_route", selectedRoute).putInt("model_line1", modelLine1).apply();
-                    return;
-                }
-            }
             return;
         }
         prefs.edit().putInt("selected_route", selectedRoute)

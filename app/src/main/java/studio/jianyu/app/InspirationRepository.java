@@ -1104,6 +1104,48 @@ final class InspirationRepository {
         if (target == null || file == null || !file.isFile()) return;
         String cacheKey = "local:" + maxDim + ":" + file.getPath();
         target.setTag(cacheKey);
+        android.graphics.drawable.Drawable currentDrawable = target.getDrawable();
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P
+                && currentDrawable instanceof android.graphics.drawable.AnimatedImageDrawable) {
+            ((android.graphics.drawable.AnimatedImageDrawable) currentDrawable).stop();
+        }
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P
+                && ImageService.isAnimatedImageFile(file)) {
+            target.setImageDrawable(null);
+            IMAGE_POOL.execute(() -> {
+                try {
+                    android.graphics.ImageDecoder.Source source = android.graphics.ImageDecoder.createSource(file);
+                    android.graphics.drawable.Drawable drawable = android.graphics.ImageDecoder.decodeDrawable(source, (decoder, info, src) -> {
+                        int w = info.getSize().getWidth();
+                        int h = info.getSize().getHeight();
+                        int longest = Math.max(w, h);
+                        if (longest > maxDim && maxDim > 0) {
+                            float scale = (float) maxDim / (float) longest;
+                            decoder.setTargetSize(Math.max(1, Math.round(w * scale)), Math.max(1, Math.round(h * scale)));
+                        }
+                    });
+                    MAIN.post(() -> {
+                        if (!cacheKey.equals(target.getTag())) return;
+                        target.animate().cancel();
+                        target.setAlpha(1f);
+                        target.setImageDrawable(drawable);
+                        if (drawable instanceof android.graphics.drawable.AnimatedImageDrawable) {
+                            ((android.graphics.drawable.AnimatedImageDrawable) drawable).start();
+                        }
+                    });
+                    return;
+                } catch (Throwable ignored) {
+                    // 动图解码失败时回退静态缩略图
+                }
+                Bitmap fallback = decodeSampled(file, maxDim);
+                if (fallback != null) {
+                    MAIN.post(() -> {
+                        if (cacheKey.equals(target.getTag())) MotionKit.fadeInBitmap(target, fallback);
+                    });
+                }
+            });
+            return;
+        }
         Bitmap cached = MEMORY_CACHE.get(cacheKey);
         if (cached != null && !cached.isRecycled()) {
             target.animate().cancel();
