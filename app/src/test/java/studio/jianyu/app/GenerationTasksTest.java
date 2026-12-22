@@ -66,7 +66,7 @@ public class GenerationTasksTest {
         CountDownLatch releaseSecond = new CountDownLatch(1);
         AtomicBoolean cancelled = new AtomicBoolean();
         ImageService serviceA = mock(ImageService.class);
-        when(serviceA.run(anyString(), anyString(), anyString(), isNull(), anyBoolean())).thenAnswer(call -> {
+        when(serviceA.run(anyInt(), anyString(), anyString(), anyString(), isNull(), anyBoolean())).thenAnswer(call -> {
             entered.countDown(); releaseFirst.await(10, TimeUnit.SECONDS); throw new IOException("cancelled");
         });
         when(serviceA.isCancelled()).thenAnswer(call -> cancelled.get());
@@ -86,7 +86,7 @@ public class GenerationTasksTest {
             awaitFinished(second.recordId);
             assertEquals("kept.png", saved(second.recordId).resultImageId);
             assertEquals(2, GenerationRecord.Repository.getAll(context).size());
-            verify(serviceA, times(1)).run(anyString(), anyString(), anyString(), isNull(), anyBoolean());
+            verify(serviceA, times(1)).run(anyInt(), anyString(), anyString(), anyString(), isNull(), anyBoolean());
         } finally {
             releaseFirst.countDown(); releaseSecond.countDown();
             awaitFinished(first.recordId); awaitFinished(second.recordId);
@@ -96,13 +96,13 @@ public class GenerationTasksTest {
     @Test public void retryUpdatesOriginalRecordAfterFailure() throws Exception {
         GenerationRecord record = record("断线后继续获取");
         ImageService failed = mock(ImageService.class);
-        when(failed.run(anyString(), anyString(), anyString(), isNull(), anyBoolean()))
+        when(failed.run(anyInt(), anyString(), anyString(), anyString(), isNull(), anyBoolean()))
                 .thenThrow(new IOException("temporary disconnect"));
         GenerationTasks.start(context, record, failed, (r, i, e, c) -> {});
         awaitFinished(record.recordId);
         assertEquals(GenerationRecord.STATUS_FAILED, saved(record.recordId).status);
         ImageService resumed = mock(ImageService.class);
-        when(resumed.run(anyString(), anyString(), anyString(), isNull(), anyBoolean())).thenReturn("recovered.png");
+        when(resumed.run(anyInt(), anyString(), anyString(), anyString(), isNull(), anyBoolean())).thenReturn("recovered.png");
         GenerationTasks.start(context, saved(record.recordId), resumed, (r, i, e, c) -> {});
         awaitFinished(record.recordId);
         assertEquals(1, GenerationRecord.Repository.getAll(context).size());
@@ -151,7 +151,7 @@ public class GenerationTasksTest {
         GenerationRecord pending = record("原任务继续获取");
         ImageService service = mock(ImageService.class);
         when(service.hasPending()).thenReturn(true);
-        when(service.run(anyString(), anyString(), anyString(), isNull(), anyBoolean()))
+        when(service.run(anyInt(), anyString(), anyString(), anyString(), isNull(), anyBoolean()))
                 .thenThrow(new java.net.SocketTimeoutException());
         GenerationTasks.start(context, pending, service, (r, i, e, c) -> {});
         awaitFinished(pending.recordId);
@@ -160,7 +160,7 @@ public class GenerationTasksTest {
         GenerationRecord unknown = record("提交断网");
         ImageService uncertain = mock(ImageService.class);
         when(uncertain.isSubmissionUnconfirmed()).thenReturn(true);
-        when(uncertain.run(anyString(), anyString(), anyString(), isNull(), anyBoolean()))
+        when(uncertain.run(anyInt(), anyString(), anyString(), anyString(), isNull(), anyBoolean()))
                 .thenThrow(new java.net.SocketException());
         GenerationTasks.start(context, unknown, uncertain, (r, i, e, c) -> {});
         awaitFinished(unknown.recordId);
@@ -172,7 +172,7 @@ public class GenerationTasksTest {
         ImageService service = mock(ImageService.class);
         when(service.hasPending()).thenReturn(true);
         when(service.isCancelled()).thenReturn(true);
-        when(service.run(anyString(), anyString(), anyString(), isNull(), anyBoolean()))
+        when(service.run(anyInt(), anyString(), anyString(), anyString(), isNull(), anyBoolean()))
                 .thenThrow(new IOException("stopped"));
         GenerationTasks.start(context, record, service, (r, i, e, c) -> {});
         awaitFinished(record.recordId);
@@ -184,7 +184,7 @@ public class GenerationTasksTest {
         ImageService service = mock(ImageService.class);
         java.util.concurrent.atomic.AtomicReference<java.util.function.IntConsumer> progress = new java.util.concurrent.atomic.AtomicReference<>();
         doAnswer(call -> { progress.set(call.getArgument(0)); return null; }).when(service).setProgressListener(any());
-        when(service.run(anyString(), anyString(), anyString(), isNull(), anyBoolean())).thenAnswer(call -> {
+        when(service.run(anyInt(), anyString(), anyString(), anyString(), isNull(), anyBoolean())).thenAnswer(call -> {
             for (int status : new int[]{GenerationRecord.STATUS_QUEUED, GenerationRecord.STATUS_RUNNING, GenerationRecord.STATUS_DOWNLOADING}) {
                 progress.get().accept(status);
                 assertEquals(status, saved(record.recordId).status);
@@ -226,7 +226,7 @@ public class GenerationTasksTest {
         java.util.concurrent.atomic.AtomicReference<java.util.function.IntConsumer> progress = new java.util.concurrent.atomic.AtomicReference<>();
         doAnswer(call -> { progress.set(call.getArgument(0)); return null; }).when(service).setProgressListener(any());
         when(service.hasPending()).thenReturn(true);
-        when(service.run(anyString(), anyString(), anyString(), isNull(), anyBoolean())).thenAnswer(call -> {
+        when(service.run(anyInt(), anyString(), anyString(), anyString(), isNull(), anyBoolean())).thenAnswer(call -> {
             progress.get().accept(GenerationRecord.STATUS_DOWNLOADING);
             throw new java.net.SocketTimeoutException();
         });
@@ -245,7 +245,7 @@ public class GenerationTasksTest {
 
     private ImageService blockedService(CountDownLatch entered, CountDownLatch release, String image) throws Exception {
         ImageService service = mock(ImageService.class);
-        when(service.run(anyString(), anyString(), anyString(), isNull(), anyBoolean())).thenAnswer(call -> {
+        when(service.run(anyInt(), anyString(), anyString(), anyString(), isNull(), anyBoolean())).thenAnswer(call -> {
             entered.countDown();
             if (!release.await(10, TimeUnit.SECONDS)) throw new IOException("test timed out");
             return image;

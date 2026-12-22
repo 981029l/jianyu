@@ -33,7 +33,7 @@ public class GenerationServiceTest {
         CountDownLatch entered = new CountDownLatch(1);
         CountDownLatch finish = new CountDownLatch(1);
         ImageService network = mock(ImageService.class);
-        when(network.run(anyString(), anyString(), anyString(), isNull(), anyBoolean())).thenAnswer(call -> {
+        when(network.run(anyInt(), anyString(), anyString(), anyString(), isNull(), anyBoolean())).thenAnswer(call -> {
             entered.countDown();
             if (!finish.await(5, TimeUnit.SECONDS)) throw new IOException("test timeout");
             return "background-saved.png";
@@ -75,7 +75,7 @@ public class GenerationServiceTest {
         when(network.hasPending()).thenReturn(true);
         when(network.isCancelled()).thenAnswer(call -> stopped.getCount() == 0);
         doAnswer(call -> { stopped.countDown(); return null; }).when(network).cancelActive();
-        when(network.run(anyString(), anyString(), anyString(), isNull(), anyBoolean())).thenAnswer(call -> {
+        when(network.run(anyInt(), anyString(), anyString(), anyString(), isNull(), anyBoolean())).thenAnswer(call -> {
             entered.countDown();
             if (!stopped.await(5, TimeUnit.SECONDS)) throw new IOException("test timeout");
             throw new IOException("stopped");
@@ -123,7 +123,7 @@ public class GenerationServiceTest {
         try (MockedConstruction<ImageService> construction = mockConstruction(ImageService.class, (network, call) -> {
             String owner = (String) call.arguments().get(1);
             when(network.hasPending()).thenReturn(owner.equals(interrupted.recordId) || owner.equals(paused.recordId));
-            when(network.run(anyString(), anyString(), anyString(), isNull(), anyBoolean())).thenAnswer(invocation -> {
+            when(network.run(anyInt(), anyString(), anyString(), anyString(), isNull(), anyBoolean())).thenAnswer(invocation -> {
                 assertEquals(interrupted.recordId, owner);
                 fetched.countDown();
                 return "resumed-original.png";
