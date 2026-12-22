@@ -1,6 +1,6 @@
 {
-  "versionCode": 24,
-  "versionName": "0.8.15",
-  "downloadUrl": "https://github.com/981029l/jianyu/releases/download/v0.8.15/Jianyu-v0.8.15.apk",
-  "releaseNotes": "修复创意广场列表、详情和旧收藏中的图片空白问题。图片加载失败时，可点击重试。保留线路 1 的生图服务配置更新。"
+    "versionCode":  25,
+    "versionName":  "0.8.16",
+    "downloadUrl":  "https://github.com/981029l/jianyu/releases/download/v0.8.16/Jianyu-v0.8.16.apk",
+    "releaseNotes":  "线路 2 支持动态拉取 /v1/models 可用生图模型并本地缓存；改用显式线路路由避免新模型误路由；补齐图生图异步参数与 task_id 响应兼容；新增 GIF 与动图 WebP 下载保存、相册识别及原生动图播放。"
 }
